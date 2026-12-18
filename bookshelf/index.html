@@ -64,6 +64,7 @@
   <h3 style="margin:0 0 10px">Scan a barcode</h3>
   <video id="video" playsinline muted></video>
   <p class="small" id="scanMsg">Point at the ISBN barcode on the back of the book. Stays open so you can scan several.</p>
+  <div class="row"><button id="photoBtn">📷 Snap a photo instead</button><input type="file" id="photoFile" accept="image/*" capture="environment" hidden></div>
 </dialog>
 
 <dialog id="manualDlg">
@@ -220,7 +221,9 @@
   };
 
   /* ---------- scanner ---------- */
-  let stream = null, reader = null, scanning = false, lastSeen = {code:'',at:0};
+  let stream = null, scanning = false, lastSeen = {code:'',at:0};
+  let detector = null, zx = null;
+  const work = document.createElement('canvas');
 
   async function onCode(code){
     if (code === lastSeen.code && Date.now() - lastSeen.at < 4000) return;
@@ -228,55 +231,89 @@
     await addIsbn(code);
   }
 
+  function loadZXing(){
+    return window.ZXing ? Promise.resolve() : new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
+      s.onload = res; s.onerror = () => rej(new Error('Could not load scanner library')); document.head.appendChild(s);
+    });
+  }
+
+  async function initDecoder(){
+    if (detector || zx) return;
+    try {
+      if ('BarcodeDetector' in window){
+        const f = await BarcodeDetector.getSupportedFormats();
+        if (f.includes('ean_13')) { detector = new BarcodeDetector({ formats:['ean_13'] }); return; }
+      }
+    } catch {}
+    await loadZXing();
+    const hints = new Map();
+    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13]);
+    hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+    zx = new ZXing.MultiFormatReader();
+    zx.setHints(hints);
+  }
+
+  // src: <video>, <canvas>, <img> or ImageBitmap. Returns a code string or null.
+  async function decode(src){
+    if (detector){
+      try { return (await detector.detect(src))[0]?.rawValue || null; } catch { return null; }
+    }
+    let w = src.videoWidth || src.width, h = src.videoHeight || src.height;
+    if (!w || !h) return null;
+    const k = Math.min(1, 1600 / w); w = Math.round(w*k); h = Math.round(h*k);
+    work.width = w; work.height = h;
+    work.getContext('2d', { willReadFrequently:true }).drawImage(src, 0, 0, w, h);
+    try {
+      const bmp = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(work)));
+      return zx.decode(bmp).getText();
+    } catch { return null; }
+  }
+
   async function startScan(){
     $('scanDlg').showModal();
     scanning = true;
-    const video = $('video');
+    const msg = $('scanMsg'), video = $('video');
+    msg.textContent = 'Starting camera…';
     try {
-      if ('BarcodeDetector' in window) {
-        stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'environment' }, audio:false });
-        video.srcObject = stream; await video.play();
-        const det = new BarcodeDetector({ formats:['ean_13'] });
-        (async function loop(){
-          while (scanning){
-            try {
-              const codes = await det.detect(video);
-              if (codes[0]) await onCode(codes[0].rawValue);
-            } catch {}
-            await new Promise(r => setTimeout(r, 250));
-          }
-        })();
-      } else {
-        await loadZXing();
-        reader = new ZXing.BrowserMultiFormatReader();
-        reader.decodeFromConstraints({ video:{ facingMode:'environment' }, audio:false }, video,
-          (res) => { if (res) onCode(res.getText()); });
-      }
+      stream = await navigator.mediaDevices.getUserMedia({
+        video:{ facingMode:{ ideal:'environment' }, width:{ ideal:1280 }, height:{ ideal:720 } }, audio:false });
+      video.srcObject = stream; await video.play();
     } catch (err) {
-      $('scanMsg').textContent = 'Camera unavailable (' + err.name + '). Use "＋ ISBN" to type it instead.';
+      msg.textContent = 'Camera unavailable (' + (err.name || err.message) + '). Allow camera access for this site, or use "Snap a photo" / "＋ ISBN".';
+      return;
+    }
+    try { await initDecoder(); }
+    catch (err) { msg.textContent = err.message + '. Use "Snap a photo" or "＋ ISBN" instead.'; return; }
+    msg.textContent = 'Scanning… fill the frame with the barcode, hold steady, good light. Stays open for multiple books.';
+    while (scanning){
+      const code = await decode(video);
+      if (code) await onCode(code);
+      await new Promise(r => setTimeout(r, 200));
     }
   }
 
   function stopScan(){
     scanning = false;
-    try { reader?.reset(); } catch {}
-    reader = null;
     stream?.getTracks().forEach(t => t.stop()); stream = null;
     $('video').srcObject = null;
     if ($('scanDlg').open) $('scanDlg').close();
   }
 
-  function loadZXing(){
-    return window.ZXing ? Promise.resolve() : new Promise((res, rej) => {
-      const s = document.createElement('script');
-      s.src = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
-      s.onload = res; s.onerror = () => rej(new Error('ScannerLoad')); document.head.appendChild(s);
-    });
-  }
-
   $('scanBtn').onclick = startScan;
   $('scanClose').onclick = stopScan;
   $('scanDlg').addEventListener('cancel', () => stopScan());
+
+  $('photoBtn').onclick = () => $('photoFile').click();
+  $('photoFile').onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    try {
+      await initDecoder();
+      const code = await decode(await createImageBitmap(f));
+      if (code) await onCode(code); else toast('Couldn\'t read a barcode — try closer, or type the ISBN');
+    } catch { toast('Couldn\'t read that photo'); }
+  };
 
   /* ---------- manual add ---------- */
   $('manualBtn').onclick = () => { $('manualDlg').showModal(); $('isbnInput').focus(); };
