@@ -47,6 +47,8 @@
   .sec{border-top:1px solid var(--line);padding-top:12px}
   .small{font-size:13px;color:var(--muted)}
   .close{float:right}
+  dialog{max-height:90vh;overflow:auto}
+  .res .cover{width:44px;height:66px}
 </style>
 </head>
 <body>
@@ -61,7 +63,7 @@
 <main id="list"></main>
 
 <div class="fab">
-  <button id="manualBtn">＋ ISBN</button>
+  <button id="manualBtn">＋ Add</button>
   <button id="scanBtn" class="primary">📷 Scan</button>
 </div>
 
@@ -75,11 +77,21 @@
 
 <dialog id="manualDlg">
   <button class="close" id="manualClose">Close</button>
-  <h3 style="margin:0 0 10px">Add by ISBN</h3>
+  <h3 style="margin:0 0 10px">Add a book</h3>
   <form id="manualForm" class="stack">
     <input type="text" id="isbnInput" inputmode="numeric" placeholder="ISBN-10 or ISBN-13" autocomplete="off">
     <button class="primary">Look up &amp; add</button>
   </form>
+  <div class="sec stack" style="margin-top:14px">
+    <b>Find by title or cover photo</b>
+    <form id="searchForm" class="stack">
+      <input type="text" id="searchInput" placeholder="Title / author" autocomplete="off">
+      <div class="row"><button>Search</button><button type="button" id="ocrBtn">📷 Photo of cover</button></div>
+    </form>
+    <input type="file" id="ocrFile" accept="image/*" hidden>
+    <p class="small" id="searchMsg">Photo tip: capture the front cover (or the back with the ISBN number) flat and well lit.</p>
+    <div id="results" class="stack"></div>
+  </div>
 </dialog>
 
 <dialog id="syncDlg">
@@ -243,7 +255,7 @@
         <div class="info">
           <div class="title">${esc(b.title)}</div>
           <div class="meta">${esc(b.authors)}${b.year ? ' · ' + esc(b.year) : ''}</div>
-          <div class="meta">ISBN ${esc(b.isbn)}</div>
+          ${/^\d{13}$/.test(b.isbn) ? `<div class="meta">ISBN ${esc(b.isbn)}</div>` : ''}
           <div class="row">
             <button data-act="status" data-id="${b.isbn}">${esc(b.status)} ›</button>
             <button class="danger" data-act="del" data-id="${b.isbn}">Remove</button>
@@ -368,6 +380,112 @@
     e.preventDefault();
     if (await addIsbn($('isbnInput').value)) { $('isbnInput').value=''; $('manualDlg').close(); }
   };
+
+  /* ---------- title search & cover OCR ---------- */
+  let found = [];
+  const setMsg = t => { $('searchMsg').textContent = t; };
+  const valid13 = s => /^\d{13}$/.test(s) && (([...s].reduce((a,c,i) => a + +c * (i%2 ? 3 : 1), 0)) % 10 === 0);
+
+  async function searchBooks(q){
+    const out = [], seen = new Set();
+    const push = c => { if (c.title && !seen.has(c.isbn)) { seen.add(c.isbn); out.push(c); } };
+    const g = await getJSON(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&maxResults=10&printType=books`);
+    for (const it of g?.items || []){
+      const v = it.volumeInfo || {}, ids = v.industryIdentifiers || [];
+      const raw = (ids.find(i => i.type==='ISBN_13') || ids.find(i => i.type==='ISBN_10'))?.identifier || '';
+      push({
+        isbn: normIsbn(raw) || 'g:' + it.id,
+        title: (v.title || '') + (v.subtitle ? ': ' + v.subtitle : ''),
+        authors: (v.authors || []).join(', '),
+        year: (v.publishedDate || '').slice(0,4),
+        cover: (v.imageLinks?.thumbnail || '').replace('http://','https://')
+      });
+    }
+    if (out.length < 4){
+      const o = await getJSON(`https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&limit=10&fields=key,title,subtitle,author_name,first_publish_year,cover_i,isbn`);
+      for (const d of o?.docs || []){
+        const isbn = (d.isbn || []).map(normIsbn).find(Boolean);
+        push({
+          isbn: isbn || 'ol:' + d.key,
+          title: (d.title || '') + (d.subtitle ? ': ' + d.subtitle : ''),
+          authors: (d.author_name || []).join(', '),
+          year: d.first_publish_year ? String(d.first_publish_year) : '',
+          cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : ''
+        });
+      }
+    }
+    return out.slice(0, 8);
+  }
+
+  function renderResults(){
+    $('results').innerHTML = found.map((c, i) => `
+      <div class="book res">
+        <img class="cover" alt="" src="${esc(c.cover)}" onerror="this.style.visibility='hidden'">
+        <div class="info">
+          <div class="title">${esc(c.title)}</div>
+          <div class="meta">${esc(c.authors)}${c.year ? ' · ' + esc(c.year) : ''}</div>
+          <div class="row"><button class="primary" data-add="${i}" ${books[c.isbn] && !books[c.isbn].deleted ? 'disabled' : ''}>${books[c.isbn] && !books[c.isbn].deleted ? 'On shelf ✓' : 'Add'}</button></div>
+        </div>
+      </div>`).join('');
+  }
+
+  async function runSearch(q){
+    q = q.trim(); if (!q) return;
+    setMsg('Searching…'); $('results').innerHTML = '';
+    found = await searchBooks(q);
+    setMsg(found.length ? 'Tap Add on the right book.' : 'No matches. Try fewer or different words.');
+    renderResults();
+  }
+
+  $('searchForm').onsubmit = e => { e.preventDefault(); runSearch($('searchInput').value); };
+  $('results').onclick = e => {
+    const c = found[e.target.dataset.add]; if (!c) return;
+    const now = Date.now();
+    books[c.isbn] = { ...c, status:'to-read', added: now, updated: now };
+    save(); renderResults(); toast('Added: ' + c.title);
+  };
+
+  function loadTesseract(){
+    return window.Tesseract ? Promise.resolve() : new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+      s.onload = res; s.onerror = () => rej(new Error('Could not load the text reader (are you online?)'));
+      document.head.appendChild(s);
+    });
+  }
+
+  async function ocrPhoto(file){
+    try {
+      setMsg('Loading text reader… (first use downloads ~10 MB)');
+      await loadTesseract();
+      const bmp = await createImageBitmap(file);
+      const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+      const cv = document.createElement('canvas');
+      cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+      cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+      const { data } = await Tesseract.recognize(cv, 'eng', { logger: m => {
+        if (m.status === 'recognizing text') setMsg('Reading text… ' + Math.round(m.progress * 100) + '%');
+      }});
+      // 1) An ISBN printed on the cover wins.
+      const m = (data.text || '').match(/97[89](?:[\s-]?\d){10}/);
+      const isbn = m && m[0].replace(/\D/g, '');
+      if (isbn && valid13(isbn)) { setMsg('Found ISBN ' + isbn); if (await addIsbn(isbn)) $('manualDlg').close(); return; }
+      // 2) Otherwise the biggest text lines are probably the title.
+      const lines = (data.lines || [])
+        .map((l, i) => ({ i, h: l.bbox.y1 - l.bbox.y0, t: l.text.replace(/[^\p{L}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' ').trim(), c: l.confidence }))
+        .filter(l => l.c > 50 && l.t.replace(/[^\p{L}]/gu, '').length >= 3);
+      const top = lines.sort((a, b) => b.h - a.h).slice(0, 3).sort((a, b) => a.i - b.i);
+      const q = top.map(l => l.t).join(' ').slice(0, 100);
+      if (!q) { setMsg('Couldn\'t read any text. Try a flatter, brighter photo, or type the title.'); return; }
+      $('searchInput').value = q;
+      await runSearch(q);
+      if (found.length) setMsg('Read from photo — check it\'s the right book, or edit the text and Search again.');
+    } catch (err) {
+      setMsg((err && err.message) || 'Couldn\'t read that photo.');
+    }
+  }
+  $('ocrBtn').onclick = () => $('ocrFile').click();
+  $('ocrFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) ocrPhoto(f); };
 
   /* ---------- merge ---------- */
   function merge(remote){
