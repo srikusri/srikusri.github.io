@@ -55,7 +55,7 @@
 <header>
   <div class="top">
     <h1>📚 <span id="count">Bookshelf</span></h1>
-    <button id="syncBtn">⇄ Sync</button>
+    <div class="row" style="margin:0"><button id="dataBtn">⇅ Backup</button><button id="syncBtn">⇄ Sync</button></div>
   </div>
   <input type="search" id="q" placeholder="Search title or author" style="margin-top:8px">
   <div class="chips" id="chips"></div>
@@ -112,14 +112,25 @@
       </form>
       <p class="small" id="joinStatus"></p>
     </div>
+  </div>
+</dialog>
+
+<dialog id="dataDlg">
+  <button class="close" id="dataClose">Close</button>
+  <h3 style="margin:0 0 10px">Backup &amp; import</h3>
+  <div class="stack">
+    <div>
+      <b>Export</b>
+      <p class="small">JSON is a full backup you can restore here. CSV opens in Excel or Google Sheets.</p>
+      <div class="row"><button id="exportBtn">Export JSON</button><button id="csvExportBtn">Export CSV</button></div>
+    </div>
     <div class="sec">
-      <b>Backup file</b>
-      <p class="small">Works offline, e.g. via AirDrop or messaging.</p>
-      <div class="row">
-        <button id="exportBtn">Export JSON</button>
-        <button id="importBtn">Import JSON</button>
-        <input type="file" id="importFile" accept="application/json" hidden>
-      </div>
+      <b>Import</b>
+      <p class="small">Adds books without overwriting ones you already have. CSV can be one of your exports, a Goodreads export, or any file with an ISBN or Title column. Books with only an ISBN get their details looked up.</p>
+      <div class="row"><button id="importBtn">Import JSON</button><button id="csvImportBtn">Import CSV</button></div>
+      <input type="file" id="importFile" accept="application/json,.json" hidden>
+      <input type="file" id="csvFile" accept=".csv,text/csv" hidden>
+      <p class="small" id="dataMsg"></p>
     </div>
   </div>
 </dialog>
@@ -486,6 +497,87 @@
   }
   $('ocrBtn').onclick = () => $('ocrFile').click();
   $('ocrFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) ocrPhoto(f); };
+
+  /* ---------- CSV export / import ---------- */
+  $('dataBtn').onclick = () => { $('dataMsg').textContent = ''; $('dataDlg').showModal(); };
+  $('dataClose').onclick = () => $('dataDlg').close();
+
+  const csvCell = (v, text) => {
+    v = String(v ?? '');
+    if (text && /^[=+\-@\t\r]/.test(v)) v = "'" + v;   // avoid spreadsheet formula injection
+    return '"' + v.replace(/"/g, '""') + '"';
+  };
+
+  $('csvExportBtn').onclick = () => {
+    const live = Object.values(books).filter(b => !b.deleted).sort((a, b) => a.added - b.added);
+    const lines = [['isbn','title','authors','year','status','added','cover'].join(',')];
+    for (const b of live)
+      lines.push([csvCell(b.isbn), csvCell(b.title, 1), csvCell(b.authors, 1), csvCell(b.year), csvCell(b.status),
+                  csvCell(new Date(b.added).toISOString().slice(0,10)), csvCell(b.cover)].join(','));
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type:'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'bookshelf-' + new Date().toISOString().slice(0,10) + '.csv';
+    a.click(); URL.revokeObjectURL(a.href);
+    toast('Exported ' + live.length + ' books');
+  };
+
+  function parseCSV(text){
+    const rows = []; let row = [], f = '', q = false;
+    for (let i = 0; i < text.length; i++){
+      const c = text[i];
+      if (q){ if (c === '"'){ if (text[i+1] === '"'){ f += '"'; i++; } else q = false; } else f += c; }
+      else if (c === '"') q = true;
+      else if (c === ','){ row.push(f); f = ''; }
+      else if (c === '\n' || c === '\r'){
+        if (c === '\r' && text[i+1] === '\n') i++;
+        row.push(f); f = ''; if (row.some(x => x !== '')) rows.push(row); row = [];
+      } else f += c;
+    }
+    row.push(f); if (row.some(x => x !== '')) rows.push(row);
+    return rows;
+  }
+
+  async function importCSV(text){
+    const msg = t => { $('dataMsg').textContent = t; };
+    const rows = parseCSV(text.replace(/^\uFEFF/, ''));
+    if (rows.length < 2) { msg('That CSV looks empty.'); return; }
+    const head = rows[0].map(h => h.trim().toLowerCase());
+    const col = (...names) => { for (const n of names){ const i = head.indexOf(n); if (i >= 0) return i; } return -1; };
+    const ci = { isbn13: col('isbn13'), isbn: col('isbn'), title: col('title'), authors: col('authors','author'),
+                 year: col('year','year published','original publication year'),
+                 status: col('status','exclusive shelf'), cover: col('cover'), added: col('added','date added') };
+    if (ci.isbn13 < 0 && ci.isbn < 0 && ci.title < 0) { msg('No ISBN or Title column found.'); return; }
+    let added = 0, skipped = 0, looked = 0;
+    for (let r = 1; r < rows.length; r++){
+      const row = rows[r], g = i => i >= 0 ? (row[i] || '').trim() : '';
+      const isbn = normIsbn(g(ci.isbn13)) || normIsbn(g(ci.isbn));
+      let meta = { title: g(ci.title), authors: g(ci.authors), year: g(ci.year).slice(0,4), cover: g(ci.cover) };
+      const slug = x => x.toLowerCase().replace(/\W+/g, '-').slice(0, 50);
+      const id = isbn || (meta.title ? 'imp:' + slug(meta.title) + '-' + slug(meta.authors) : null);
+      if (!id || (books[id] && !books[id].deleted)) { skipped++; continue; }
+      if (isbn && !meta.title){
+        msg(`Importing… looking up book ${++looked}`);
+        const m = await lookup(isbn); if (m) meta = { ...meta, ...m };
+      }
+      if (!meta.title) { skipped++; continue; }
+      if (isbn && !meta.cover) meta.cover = `https://covers.openlibrary.org/b/isbn/${isbn}-M.jpg`;
+      const st = g(ci.status).toLowerCase();
+      const status = /reading/.test(st) ? 'reading' : st === 'read' ? 'read' : 'to-read';
+      const when = Date.parse(g(ci.added)) || (Date.now() - (rows.length - r));
+      books[id] = { isbn: id, ...meta, status, added: when, updated: Date.now() };
+      added++;
+      if (added % 10 === 0) { msg(`Importing… ${added} added`); render(); }
+    }
+    save();
+    msg(`Imported ${added} book${added === 1 ? '' : 's'}${skipped ? `, skipped ${skipped} (duplicates or unreadable rows)` : ''}.`);
+  }
+
+  $('csvImportBtn').onclick = () => $('csvFile').click();
+  $('csvFile').onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    try { await importCSV(await f.text()); } catch { $('dataMsg').textContent = 'Couldn\'t read that file.'; }
+  };
 
   /* ---------- merge ---------- */
   function merge(remote){
