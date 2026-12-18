@@ -136,32 +136,68 @@
   }
 
   /* ---------- metadata lookup ---------- */
+  function isbn10Of(isbn13){
+    if (!/^978/.test(isbn13)) return null;
+    const core = isbn13.slice(3,12);
+    let sum = 0; for (let i=0;i<9;i++) sum += +core[i] * (10 - i);
+    const c = (11 - sum % 11) % 11;
+    return core + (c === 10 ? 'X' : c);
+  }
+
+  async function getJSON(url){
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 7000);
+    try { const r = await fetch(url, { signal: ctl.signal }); return r.ok ? await r.json() : null; }
+    catch { return null; } finally { clearTimeout(t); }
+  }
+
+  const fromGoogle = async q => {
+    const v = (await getJSON(`https://www.googleapis.com/books/v1/volumes?q=isbn:${q}`))?.items?.[0]?.volumeInfo;
+    return v?.title && {
+      title: v.title + (v.subtitle ? ': ' + v.subtitle : ''),
+      authors: (v.authors||[]).join(', '),
+      year: (v.publishedDate||'').slice(0,4),
+      cover: (v.imageLinks?.thumbnail||'').replace('http://','https://')
+    };
+  };
+  const fromOpenLibData = async isbn => {
+    const d = (await getJSON(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`))?.['ISBN:'+isbn];
+    return d?.title && {
+      title: d.title + (d.subtitle ? ': ' + d.subtitle : ''),
+      authors: (d.authors||[]).map(a=>a.name).join(', '),
+      year: (d.publish_date||'').match(/\d{4}/)?.[0] || '',
+      cover: d.cover?.medium || ''
+    };
+  };
+  const fromOpenLibSearch = async isbn => {
+    const d = (await getJSON(`https://openlibrary.org/search.json?isbn=${isbn}&limit=1&fields=title,subtitle,author_name,first_publish_year,cover_i`))?.docs?.[0];
+    return d?.title && {
+      title: d.title + (d.subtitle ? ': ' + d.subtitle : ''),
+      authors: (d.author_name||[]).join(', '),
+      year: d.first_publish_year ? String(d.first_publish_year) : '',
+      cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : ''
+    };
+  };
+
+  // Try sources in order; fill any gaps (author, year, cover) from later sources.
   async function lookup(isbn){
-    // 1) Google Books (better coverage of Indian/recent editions)
-    try {
-      const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`);
-      if (r.ok) {
-        const v = (await r.json()).items?.[0]?.volumeInfo;
-        if (v?.title) return {
-          title: v.title + (v.subtitle ? ': ' + v.subtitle : ''),
-          authors: (v.authors||[]).join(', '),
-          year: (v.publishedDate||'').slice(0,4),
-          cover: (v.imageLinks?.thumbnail||'').replace('http://','https://') || `https://covers.openlibrary.org/b/isbn/${isbn}-M.jpg`
-        };
-      }
-    } catch {}
-    // 2) Open Library fallback
-    try {
-      const r = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`);
-      const d = (await r.json())['ISBN:'+isbn];
-      if (d?.title) return {
-        title: d.title + (d.subtitle ? ': ' + d.subtitle : ''),
-        authors: (d.authors||[]).map(a=>a.name).join(', '),
-        year: (d.publish_date||'').match(/\d{4}/)?.[0] || '',
-        cover: d.cover?.medium || `https://covers.openlibrary.org/b/isbn/${isbn}-M.jpg`
-      };
-    } catch {}
-    return null;
+    const i10 = isbn10Of(isbn);
+    const sources = [
+      () => fromGoogle(isbn),
+      () => fromOpenLibData(isbn),
+      () => fromOpenLibSearch(isbn),
+      () => i10 && fromGoogle(i10),
+      () => i10 && fromOpenLibData(i10)
+    ];
+    const out = { title:'', authors:'', year:'', cover:'' };
+    for (const src of sources){
+      let r; try { r = await src(); } catch {}
+      if (!r) continue;
+      for (const k of Object.keys(out)) if (!out[k] && r[k]) out[k] = r[k];
+      if (out.title && out.authors && out.cover) break;
+    }
+    if (!out.title) return null;
+    if (!out.cover) out.cover = `https://covers.openlibrary.org/b/isbn/${isbn}-M.jpg`;
+    return out;
   }
 
   async function addIsbn(raw){
