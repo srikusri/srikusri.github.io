@@ -137,24 +137,28 @@
 
   /* ---------- metadata lookup ---------- */
   async function lookup(isbn){
+    // 1) Google Books (better coverage of Indian/recent editions)
+    try {
+      const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`);
+      if (r.ok) {
+        const v = (await r.json()).items?.[0]?.volumeInfo;
+        if (v?.title) return {
+          title: v.title + (v.subtitle ? ': ' + v.subtitle : ''),
+          authors: (v.authors||[]).join(', '),
+          year: (v.publishedDate||'').slice(0,4),
+          cover: (v.imageLinks?.thumbnail||'').replace('http://','https://') || `https://covers.openlibrary.org/b/isbn/${isbn}-M.jpg`
+        };
+      }
+    } catch {}
+    // 2) Open Library fallback
     try {
       const r = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`);
       const d = (await r.json())['ISBN:'+isbn];
-      if (d) return {
+      if (d?.title) return {
         title: d.title + (d.subtitle ? ': ' + d.subtitle : ''),
         authors: (d.authors||[]).map(a=>a.name).join(', '),
         year: (d.publish_date||'').match(/\d{4}/)?.[0] || '',
         cover: d.cover?.medium || `https://covers.openlibrary.org/b/isbn/${isbn}-M.jpg`
-      };
-    } catch {}
-    try {
-      const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`);
-      const v = (await r.json()).items?.[0]?.volumeInfo;
-      if (v) return {
-        title: v.title + (v.subtitle ? ': ' + v.subtitle : ''),
-        authors: (v.authors||[]).join(', '),
-        year: (v.publishedDate||'').slice(0,4),
-        cover: (v.imageLinks?.thumbnail||'').replace('http://','https://')
       };
     } catch {}
     return null;
