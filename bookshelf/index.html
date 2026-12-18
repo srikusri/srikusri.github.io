@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f2937">
+<title>Bookshelf</title>
+<style>
+  :root{--bg:#f6f4ef;--card:#fff;--text:#1f2937;--muted:#6b7280;--accent:#b45309;--line:#e5e1d8;--danger:#b91c1c}
+  @media (prefers-color-scheme:dark){:root{--bg:#111418;--card:#1b2027;--text:#e8e6e1;--muted:#9aa3ad;--accent:#f59e0b;--line:#2a313a;--danger:#f87171}}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 system-ui,-apple-system,sans-serif;padding-bottom:96px}
+  header{position:sticky;top:0;z-index:5;background:var(--bg);padding:12px 16px 8px;border-bottom:1px solid var(--line)}
+  .top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  h1{font-size:20px;margin:0}
+  button{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:10px;padding:8px 12px}
+  button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+  button.danger{color:var(--danger)}
+  input[type=search],input[type=text]{width:100%;font:inherit;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+  .chips{display:flex;gap:6px;margin-top:8px;overflow-x:auto}
+  .chip{white-space:nowrap;padding:5px 12px;border-radius:999px;font-size:14px}
+  .chip.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+  main{padding:12px 16px;display:grid;gap:10px}
+  .book{display:flex;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px}
+  .cover{width:56px;height:84px;border-radius:4px;background:var(--line);object-fit:cover;flex:none}
+  .info{flex:1;min-width:0}
+  .title{font-weight:600}
+  .meta{color:var(--muted);font-size:14px}
+  .row{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+  .row button{padding:4px 10px;font-size:13px}
+  .empty{text-align:center;color:var(--muted);padding:48px 16px}
+  .fab{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));display:flex;gap:10px}
+  .fab button{border-radius:999px;padding:14px 20px;font-weight:600;box-shadow:0 4px 14px rgba(0,0,0,.25)}
+  dialog{border:none;border-radius:16px;padding:16px;width:min(92vw,440px);background:var(--card);color:var(--text)}
+  dialog::backdrop{background:rgba(0,0,0,.55)}
+  video{width:100%;border-radius:12px;background:#000;aspect-ratio:4/3;object-fit:cover}
+  .toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 16px;border-radius:999px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90vw;z-index:20}
+  .toast.show{opacity:.95}
+  .code{font:700 32px/1 ui-monospace,monospace;letter-spacing:6px;text-align:center;padding:14px;background:var(--bg);border-radius:12px;margin:10px 0}
+  .stack{display:grid;gap:10px}
+  .sec{border-top:1px solid var(--line);padding-top:12px}
+  .small{font-size:13px;color:var(--muted)}
+  .close{float:right}
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <h1>📚 <span id="count">Bookshelf</span></h1>
+    <button id="syncBtn">⇄ Sync</button>
+  </div>
+  <input type="search" id="q" placeholder="Search title or author" style="margin-top:8px">
+  <div class="chips" id="chips"></div>
+</header>
+<main id="list"></main>
+
+<div class="fab">
+  <button id="manualBtn">＋ ISBN</button>
+  <button id="scanBtn" class="primary">📷 Scan</button>
+</div>
+
+<dialog id="scanDlg">
+  <button class="close" id="scanClose">Done</button>
+  <h3 style="margin:0 0 10px">Scan a barcode</h3>
+  <video id="video" playsinline muted></video>
+  <p class="small" id="scanMsg">Point at the ISBN barcode on the back of the book. Stays open so you can scan several.</p>
+</dialog>
+
+<dialog id="manualDlg">
+  <button class="close" id="manualClose">Close</button>
+  <h3 style="margin:0 0 10px">Add by ISBN</h3>
+  <form id="manualForm" class="stack">
+    <input type="text" id="isbnInput" inputmode="numeric" placeholder="ISBN-10 or ISBN-13" autocomplete="off">
+    <button class="primary">Look up &amp; add</button>
+  </form>
+</dialog>
+
+<dialog id="syncDlg">
+  <button class="close" id="syncClose">Close</button>
+  <h3 style="margin:0 0 10px">Sync devices</h3>
+  <div class="stack">
+    <div>
+      <b>Direct device-to-device</b>
+      <p class="small">Open this page on both devices, tap Sync. Show a code on one, enter it on the other. Both shelves get merged.</p>
+      <button id="hostBtn" class="primary">Show my code</button>
+      <div id="hostBox" style="display:none">
+        <div class="code" id="hostCode">------</div>
+        <p class="small" id="hostStatus">Waiting for the other device…</p>
+      </div>
+      <form id="joinForm" class="stack" style="margin-top:10px">
+        <input type="text" id="joinCode" placeholder="Enter code from other device" autocapitalize="characters" autocomplete="off">
+        <button>Connect</button>
+      </form>
+      <p class="small" id="joinStatus"></p>
+    </div>
+    <div class="sec">
+      <b>Backup file</b>
+      <p class="small">Works offline, e.g. via AirDrop or messaging.</p>
+      <div class="row">
+        <button id="exportBtn">Export JSON</button>
+        <button id="importBtn">Import JSON</button>
+        <input type="file" id="importFile" accept="application/json" hidden>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<div class="toast" id="toast"></div>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+(() => {
+  const KEY = 'bookshelf.v1';
+  const $ = id => document.getElementById(id);
+  let books = load();           // { isbn13: {isbn,title,authors,year,cover,status,added,updated,deleted} }
+  let filter = 'all', query = '';
+
+  /* ---------- storage ---------- */
+  function load(){ try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } }
+  function save(){ localStorage.setItem(KEY, JSON.stringify(books)); render(); broadcast(); }
+
+  /* ---------- helpers ---------- */
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  function toast(msg){ const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(toast.t); toast.t=setTimeout(()=>t.classList.remove('show'),2400); }
+
+  function normIsbn(raw){
+    const s = String(raw).replace(/[^0-9Xx]/g,'').toUpperCase();
+    if (s.length === 13 && /^97[89]/.test(s)) return s;
+    if (s.length === 10){
+      const core = '978' + s.slice(0,9);
+      let sum = 0; for (let i=0;i<12;i++) sum += +core[i] * (i%2 ? 3 : 1);
+      return core + ((10 - sum%10) % 10);
+    }
+    return null;
+  }
+
+  /* ---------- metadata lookup ---------- */
+  async function lookup(isbn){
+    try {
+      const r = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`);
+      const d = (await r.json())['ISBN:'+isbn];
+      if (d) return {
+        title: d.title + (d.subtitle ? ': ' + d.subtitle : ''),
+        authors: (d.authors||[]).map(a=>a.name).join(', '),
+        year: (d.publish_date||'').match(/\d{4}/)?.[0] || '',
+        cover: d.cover?.medium || `https://covers.openlibrary.org/b/isbn/${isbn}-M.jpg`
+      };
+    } catch {}
+    try {
+      const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`);
+      const v = (await r.json()).items?.[0]?.volumeInfo;
+      if (v) return {
+        title: v.title + (v.subtitle ? ': ' + v.subtitle : ''),
+        authors: (v.authors||[]).join(', '),
+        year: (v.publishedDate||'').slice(0,4),
+        cover: (v.imageLinks?.thumbnail||'').replace('http://','https://')
+      };
+    } catch {}
+    return null;
+  }
+
+  async function addIsbn(raw){
+    const isbn = normIsbn(raw);
+    if (!isbn) { toast('Not a valid ISBN'); return false; }
+    if (books[isbn] && !books[isbn].deleted) { toast('Already on your shelf'); return false; }
+    toast('Looking up ' + isbn + '…');
+    let meta = await lookup(isbn);
+    if (!meta) {
+      const title = prompt(`No details found for ${isbn}. Enter a title (or cancel):`);
+      if (!title) return false;
+      meta = { title, authors:'', year:'', cover:'' };
+    }
+    const now = Date.now();
+    books[isbn] = { isbn, ...meta, status:'to-read', added: now, updated: now };
+    save();
+    navigator.vibrate?.(60);
+    toast('Added: ' + meta.title);
+    return true;
+  }
+
+  /* ---------- render ---------- */
+  const STATUSES = ['to-read','reading','read'];
+  function render(){
+    const live = Object.values(books).filter(b => !b.deleted);
+    $('count').textContent = `Bookshelf (${live.length})`;
+    $('chips').innerHTML = ['all',...STATUSES].map(s =>
+      `<button class="chip ${filter===s?'on':''}" data-f="${s}">${s}</button>`).join('');
+    const q = query.toLowerCase();
+    const items = live
+      .filter(b => filter==='all' || b.status===filter)
+      .filter(b => !q || (b.title+' '+b.authors).toLowerCase().includes(q))
+      .sort((a,b) => b.added - a.added);
+    $('list').innerHTML = items.length ? items.map(b => `
+      <div class="book">
+        <img class="cover" loading="lazy" alt="" src="${esc(b.cover)}" onerror="this.style.visibility='hidden'">
+        <div class="info">
+          <div class="title">${esc(b.title)}</div>
+          <div class="meta">${esc(b.authors)}${b.year ? ' · ' + esc(b.year) : ''}</div>
+          <div class="meta">ISBN ${esc(b.isbn)}</div>
+          <div class="row">
+            <button data-act="status" data-id="${b.isbn}">${esc(b.status)} ›</button>
+            <button class="danger" data-act="del" data-id="${b.isbn}">Remove</button>
+          </div>
+        </div>
+      </div>`).join('')
+      : `<div class="empty">${live.length ? 'No matches.' : 'Your shelf is empty.<br>Tap <b>Scan</b> to add your first book.'}</div>`;
+  }
+
+  $('chips').onclick = e => { const f = e.target.dataset.f; if (f){ filter=f; render(); } };
+  $('q').oninput = e => { query = e.target.value; render(); };
+  $('list').onclick = e => {
+    const b = books[e.target.dataset.id]; if (!b) return;
+    if (e.target.dataset.act === 'status'){
+      b.status = STATUSES[(STATUSES.indexOf(b.status)+1) % STATUSES.length];
+      b.updated = Date.now(); save();
+    } else if (e.target.dataset.act === 'del' && confirm('Remove "' + b.title + '"?')){
+      books[b.isbn] = { isbn:b.isbn, deleted:true, updated:Date.now(), added:b.added, title:b.title };
+      save();
+    }
+  };
+
+  /* ---------- scanner ---------- */
+  let stream = null, reader = null, scanning = false, lastSeen = {code:'',at:0};
+
+  async function onCode(code){
+    if (code === lastSeen.code && Date.now() - lastSeen.at < 4000) return;
+    lastSeen = { code, at: Date.now() };
+    await addIsbn(code);
+  }
+
+  async function startScan(){
+    $('scanDlg').showModal();
+    scanning = true;
+    const video = $('video');
+    try {
+      if ('BarcodeDetector' in window) {
+        stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'environment' }, audio:false });
+        video.srcObject = stream; await video.play();
+        const det = new BarcodeDetector({ formats:['ean_13'] });
+        (async function loop(){
+          while (scanning){
+            try {
+              const codes = await det.detect(video);
+              if (codes[0]) await onCode(codes[0].rawValue);
+            } catch {}
+            await new Promise(r => setTimeout(r, 250));
+          }
+        })();
+      } else {
+        await loadZXing();
+        reader = new ZXing.BrowserMultiFormatReader();
+        reader.decodeFromConstraints({ video:{ facingMode:'environment' }, audio:false }, video,
+          (res) => { if (res) onCode(res.getText()); });
+      }
+    } catch (err) {
+      $('scanMsg').textContent = 'Camera unavailable (' + err.name + '). Use "＋ ISBN" to type it instead.';
+    }
+  }
+
+  function stopScan(){
+    scanning = false;
+    try { reader?.reset(); } catch {}
+    reader = null;
+    stream?.getTracks().forEach(t => t.stop()); stream = null;
+    $('video').srcObject = null;
+    if ($('scanDlg').open) $('scanDlg').close();
+  }
+
+  function loadZXing(){
+    return window.ZXing ? Promise.resolve() : new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
+      s.onload = res; s.onerror = () => rej(new Error('ScannerLoad')); document.head.appendChild(s);
+    });
+  }
+
+  $('scanBtn').onclick = startScan;
+  $('scanClose').onclick = stopScan;
+  $('scanDlg').addEventListener('cancel', () => stopScan());
+
+  /* ---------- manual add ---------- */
+  $('manualBtn').onclick = () => { $('manualDlg').showModal(); $('isbnInput').focus(); };
+  $('manualClose').onclick = () => $('manualDlg').close();
+  $('manualForm').onsubmit = async e => {
+    e.preventDefault();
+    if (await addIsbn($('isbnInput').value)) { $('isbnInput').value=''; $('manualDlg').close(); }
+  };
+
+  /* ---------- merge ---------- */
+  function merge(remote){
+    let changed = false;
+    for (const [k, r] of Object.entries(remote || {})){
+      if (!r || !r.isbn) continue;
+      const l = books[k];
+      if (!l || (r.updated||0) > (l.updated||0)) { books[k] = r; changed = true; }
+    }
+    return changed;
+  }
+
+  /* ---------- P2P sync (WebRTC via PeerJS) ---------- */
+  let peer = null, conns = new Set();
+  const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const makeCode = () => Array.from({length:6}, () => CODE_CHARS[Math.random()*CODE_CHARS.length|0]).join('');
+  const peerId = code => 'bookshelf-sync-' + code;
+
+  function wire(conn, statusEl){
+    conn.on('open', () => {
+      conns.add(conn);
+      conn.send({ type:'state', books });
+      statusEl.textContent = '✅ Connected — syncing…';
+    });
+    conn.on('data', msg => {
+      if (msg?.type === 'state'){
+        const changed = merge(msg.books);
+        if (changed){ localStorage.setItem(KEY, JSON.stringify(books)); render(); }
+        statusEl.textContent = `✅ Synced (${Object.values(books).filter(b=>!b.deleted).length} books). Keep this open to stay in sync live.`;
+        toast('Shelf synced');
+      }
+    });
+    conn.on('close', () => { conns.delete(conn); statusEl.textContent = 'Disconnected.'; });
+    conn.on('error', () => { statusEl.textContent = 'Connection error — try again.'; });
+  }
+
+  function broadcast(){ conns.forEach(c => c.open && c.send({ type:'state', books })); }
+
+  function resetPeer(){ try { peer?.destroy(); } catch {} peer = null; conns.clear(); }
+
+  $('hostBtn').onclick = () => {
+    resetPeer();
+    const code = makeCode();
+    peer = new Peer(peerId(code));
+    $('hostBox').style.display = 'block';
+    $('hostCode').textContent = '…';
+    peer.on('open', () => { $('hostCode').textContent = code; $('hostStatus').textContent = 'Waiting for the other device…'; });
+    peer.on('connection', c => wire(c, $('hostStatus')));
+    peer.on('error', err => { $('hostStatus').textContent = 'Error: ' + err.type; });
+  };
+
+  $('joinForm').onsubmit = e => {
+    e.preventDefault();
+    const code = $('joinCode').value.trim().toUpperCase();
+    if (code.length !== 6) { $('joinStatus').textContent = 'Codes are 6 characters.'; return; }
+    resetPeer();
+    $('joinStatus').textContent = 'Connecting…';
+    peer = new Peer();
+    peer.on('open', () => {
+      const c = peer.connect(peerId(code), { reliable:true });
+      wire(c, $('joinStatus'));
+    });
+    peer.on('error', err => { $('joinStatus').textContent = err.type === 'peer-unavailable' ? 'No device found with that code.' : 'Error: ' + err.type; });
+  };
+
+  $('syncBtn').onclick = () => $('syncDlg').showModal();
+  $('syncClose').onclick = () => $('syncDlg').close();
+
+  /* ---------- export / import ---------- */
+  $('exportBtn').onclick = () => {
+    const blob = new Blob([JSON.stringify(books, null, 2)], { type:'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'bookshelf-' + new Date().toISOString().slice(0,10) + '.json';
+    a.click(); URL.revokeObjectURL(a.href);
+  };
+  $('importBtn').onclick = () => $('importFile').click();
+  $('importFile').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      const changed = merge(data);
+      save(); toast(changed ? 'Imported & merged' : 'Nothing new to import');
+    } catch { toast('Invalid file'); }
+    e.target.value = '';
+  };
+
+  render();
+})();
+</script>
+</body>
+</html>
