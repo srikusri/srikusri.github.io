@@ -47,6 +47,7 @@
   .sec{border-top:1px solid var(--line);padding-top:12px}
   .small{font-size:13px;color:var(--muted)}
   .close{float:right}
+  .ph{display:grid;place-items:center;font-size:22px;color:var(--muted)}
   .book{cursor:pointer}
   .infohead{display:flex;gap:12px;margin-bottom:10px}
   .bigcover{width:92px;height:138px;object-fit:cover;border-radius:6px;background:var(--line);flex:none}
@@ -80,7 +81,7 @@
     <div class="row" style="margin:0"><button id="dataBtn">⇅ Backup</button><button id="syncBtn">⇄ Sync</button></div>
   </div>
   <div class="row" style="margin-top:8px;flex-wrap:nowrap">
-    <input type="search" id="q" placeholder="Search title, author, ISBN, genre">
+    <input type="search" id="q" placeholder="Search books">
     <button id="findScanBtn" aria-label="Scan a barcode to find a book on your shelf" title="Scan to find">📷</button>
     <select id="genreSel" aria-label="Genre" style="max-width:42%;font:inherit;padding:10px 8px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text)"></select>
   </div>
@@ -162,6 +163,11 @@
       <input type="file" id="csvFile" accept=".csv,text/csv" hidden>
       <p class="small" id="dataMsg"></p>
     </div>
+    <div class="sec">
+      <b>Tidy up</b>
+      <p class="small">Groups messy catalogue genres (“Juvenile fiction”, “Ghost stories”, “Mice”…) into a few broad ones. Genres you typed yourself are left alone.</p>
+      <button id="tidyBtn">✨ Tidy genres</button>
+    </div>
   </div>
 </dialog>
 
@@ -218,6 +224,31 @@
   }
 
   /* ---------- metadata lookup ---------- */
+  // Catalogue "genres" are really subject headings ("Mice", "Habit", "Nope"). Map title/author/subjects to a few broad genres.
+  const GENRE_RULES = [
+    ["Comics & magazines",   /tinkle|chaudhary|\bcomics?\b|graphic novel|amar chitra|magazine|\bdigest\b/],
+    ["Puzzles & activities", /sudoku|crossword|puzzle|activity book|colou?ring book|brain booster/],
+    ["Reference",            /encyclop|yearbook|dictionary|atlas|almanac/],
+    ["Art & hobbies",        /\bdraw(ing)?\b|origami|\bcrafts?\b|painting/],
+    ["Science & maths",      /vedic math|mathematic|\bmaths?\b|science|astronom|physics|chemistry|biology/],
+    ["Mythology & religion", /mytholog|ramayana|mahabharata|bhagavad|\bgita\b|hindu|purana|vedic|devdutt|pattanaik/],
+    ["Biography & history",  /biograph|autobiograph|memoir|nehru|\bhistory\b/],
+    ["Technology",           /\bai\b|programming|software|computer|coding/],
+    ["Self-help",            /self-help|\bhabits?\b|mind to matter|productivity/],
+    ["Mystery & suspense",   /mystery|detective|thief|burglar|ghost|haunted|suspense|phantom|scam|secret|crime|journalists/],
+    ["Fantasy",              /fantasy|magic|wizard|witch|dragon|fairy|enchant|faraway tree/],
+    ["Sports",               /cricket|football|\bsports?\b|olympic/],
+    ["Adventure",            /adventure|pirate|treasure|voyage|expedition|shipwreck|\bisland/],
+    ["Short stories",        /short stories|\btales\b|\bstories\b/],
+    ["Children's fiction",   /juvenile|children|\bkids\b|geronimo|stilton|blyton|roald dahl|secret seven|famous five|elisabetta dami|donkey|panchatantra/],
+    ["Fiction",              /fiction|novel|ruskin bond/]
+  ];
+  function classifyGenre(b){
+    const hay = [b.genre, b.tags, b.title, b.authors].filter(Boolean).join(' ').toLowerCase();
+    for (const [name, re] of GENRE_RULES) if (re.test(hay)) return name;
+    return '';
+  }
+
   // Google: "Fiction / Science Fiction / General" -> "Science Fiction"; "Biography & Autobiography / Sports" -> first part
   function cleanGenre(c){
     const parts = String(c || '').split('/').map(x => x.trim()).filter(Boolean);
@@ -309,6 +340,7 @@
       if (out.title && out.authors && out.cover && out.genre) break;
     }
     if (!out.title) return null;
+    out.genre = classifyGenre(out) || out.genre;
     if (!out.cover) out.cover = `https://covers.openlibrary.org/b/isbn/${isbn}-M.jpg`;
     return out;
   }
@@ -356,12 +388,12 @@
     $('count').textContent = `Bookshelf (${live.length})`;
     $('chips').innerHTML = ['all',...STATUSES,'friends'].map(s =>
       `<button class="chip ${filter===s?'on':''}" data-f="${s}">${s === 'friends' ? '🤝 loans' : s}</button>`).join('');
-    const counts = {}; let none = 0;
-    live.forEach(b => b.genre ? counts[b.genre] = (counts[b.genre]||0) + 1 : none++);
+    const counts = {}, label = {}; let none = 0;
+    live.forEach(b => { if (!b.genre) { none++; return; } const k = b.genre.toLowerCase(); counts[k] = (counts[k]||0) + 1; label[k] = label[k] || b.genre; });
     const gs = Object.keys(counts).sort((a, b) => counts[b] - counts[a] || a.localeCompare(b));
     if (genreFilter !== '__all' && genreFilter !== '__none' && !counts[genreFilter]) genreFilter = '__all';
     $('genreSel').innerHTML = `<option value="__all">All genres</option>` +
-      gs.map(g => `<option value="${esc(g)}">${esc(g)} (${counts[g]})</option>`).join('') +
+      gs.map(g => `<option value="${esc(g)}">${esc(label[g])} (${counts[g]})</option>`).join('') +
       (none ? `<option value="__none">Uncategorized (${none})</option>` : '');
     $('genreSel').value = genreFilter;
     const q = query.toLowerCase().trim();
@@ -369,12 +401,12 @@
     const byIsbn = b => qd.length >= 4 && /^[0-9x]+$/.test(qd) && /^\d{13}$/.test(b.isbn) && (b.isbn.includes(qd) || (isbn10Of(b.isbn) || '').toLowerCase().includes(qd));
     const items = live
       .filter(b => filter==='all' || (filter==='friends' ? !!activeLoan(b) : b.status===filter))
-      .filter(b => genreFilter === '__all' || (genreFilter === '__none' ? !b.genre : b.genre === genreFilter))
+      .filter(b => genreFilter === '__all' || (genreFilter === '__none' ? !b.genre : (b.genre || '').toLowerCase() === genreFilter))
       .filter(b => !q || byIsbn(b) || (b.title+' '+b.authors+' '+(b.genre||'')+' '+(b.tags||'')+' '+(b.notes||'')+' '+(b.loans||[]).map(l => l.who).join(' ')).toLowerCase().includes(q))
       .sort((a,b) => b.added - a.added);
     $('list').innerHTML = items.length ? items.map(b => `
       <div class="book" data-isbn="${esc(b.isbn)}">
-        <img class="cover" loading="lazy" alt="" src="${esc(b.cover)}" onerror="this.style.visibility='hidden'">
+        ${b.cover ? `<img class="cover" loading="lazy" alt="" src="${esc(b.cover)}" onerror="this.style.opacity=0">` : '<div class="cover ph">📖</div>'}
         <div class="info">
           <div class="title">${esc(b.title)}</div>
           <div class="meta">${esc(b.authors)}${b.year ? ' · ' + esc(b.year) : ''}</div>
@@ -634,7 +666,7 @@
   $('results').onclick = e => {
     const c = found[e.target.dataset.add]; if (!c) return;
     const now = Date.now();
-    books[c.isbn] = { ...c, status:'to-read', added: now, updated: now };
+    books[c.isbn] = { ...c, genre: classifyGenre(c) || c.genre || '', status:'to-read', added: now, updated: now };
     save(); renderResults(); toast('Added: ' + c.title);
   };
 
@@ -762,6 +794,18 @@
     msg(`Imported ${added} book${added === 1 ? '' : 's'}${skipped ? `, skipped ${skipped} (duplicates or unreadable rows)` : ''}.`);
   }
 
+  $('tidyBtn').onclick = () => {
+    const changes = Object.values(books).filter(b => !b.deleted && !b.genreUser).map(b => [b, classifyGenre(b)]).filter(([b, g]) => g && g !== b.genre);
+    if (!changes.length){ $('dataMsg').textContent = 'Nothing to tidy — genres are already grouped.'; return; }
+    const groups = new Set(Object.values(books).filter(b => !b.deleted).map(b => (b.genreUser ? b.genre : classifyGenre(b) || b.genre || '').toLowerCase()).filter(Boolean));
+    if (!confirm(`Regroup genres for ${changes.length} books into about ${groups.size} categories?\n\nThe original subject headings are kept as tags.`)) return;
+    const now = Date.now();
+    for (const [b, g] of changes){
+      if (b.genre && !(b.tags || '').toLowerCase().includes(b.genre.toLowerCase())) b.tags = [b.genre, b.tags].filter(Boolean).join(', ');
+      b.genre = g; b.updated = now;
+    }
+    save(); $('dataMsg').textContent = `Tidied ${changes.length} books.`;
+  };
   $('csvImportBtn').onclick = () => $('csvFile').click();
   $('csvFile').onchange = async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
@@ -823,7 +867,7 @@
       </div>`;
     $('infoBody').innerHTML = `
       <div class="infohead">
-        <img class="bigcover" alt="" src="${esc(b.cover)}" onerror="this.style.visibility='hidden'">
+        ${b.cover ? `<img class="bigcover" alt="" src="${esc(b.cover)}" onerror="this.style.opacity=0">` : '<div class="bigcover ph">📖</div>'}
         <div style="min-width:0">
           <h3 style="margin:0 0 4px">${esc(b.title)}</h3>
           <div class="meta">${esc(b.authors)}</div>
@@ -840,7 +884,9 @@
         <dl class="facts">${facts.map(f => `<dt>${esc(f[0])}</dt><dd>${esc(f[1])}</dd>`).join('')}</dl>
         ${links.length ? `<div class="links">${links.map(l => `<a href="${esc(l[1])}" target="_blank" rel="noopener noreferrer">${esc(l[0])} ↗</a>`).join('')}</div>` : ''}
         ${lendingHTML}
-        <div class="row"><button id="infoEdit">✎ Edit details</button></div>
+        <div class="row"><button id="infoEdit">✎ Edit details</button><button id="infoFind">↻ Find details</button></div>
+        <p class="small" id="infoMsg" style="margin:0"></p>
+        <div id="infoMatches" class="stack"></div>
       </div>`;
     const touch = () => { b.updated = Date.now(); save(); };
     $('infoStatus').onclick = e => { const st = e.target.dataset.st; if (st){ b.status = st; touch(); openInfo(id); } };
@@ -863,6 +909,28 @@
       const l = b.loans.find(x => x.id === btn.dataset.lnRet); if (l){ l.returned = todayISO(); touch(); openInfo(id); } });
     $('infoBody').querySelectorAll('[data-ln-del]').forEach(btn => btn.onclick = () => {
       if (confirm('Delete this record?')){ b.loans = b.loans.filter(x => x.id !== btn.dataset.lnDel); touch(); openInfo(id); } });
+    const fillFrom = (m) => {
+      let n = 0;
+      for (const k of ['authors','year','cover','tags','description','publisher','pages','language','rating','link'])
+        if (!b[k] && m[k]){ b[k] = m[k]; n++; }
+      if (!b.genre && (m.genre || m.tags)){ b.genre = classifyGenre({ ...m, title: b.title, authors: b.authors || m.authors }) || m.genre || ''; if (b.genre) n++; }
+      return n;
+    };
+    const done = (msg) => { touch(); openInfo(id); $('infoMsg').textContent = msg; };
+    $('infoFind').onclick = async () => {
+      const msg = $('infoMsg'), box = $('infoMatches'); box.innerHTML = ''; msg.textContent = 'Looking…';
+      if (/^\d{13}$/.test(b.isbn)){
+        const m = await lookup(b.isbn);
+        if (m){ const n = fillFrom(m); if (n) done('Filled in ' + n + ' missing field' + (n > 1 ? 's' : '') + '.'); else msg.textContent = 'Already has everything the catalogues know.'; return; }
+      }
+      const q = b.title.replace(/\[[^\]]*\]/g, ' ').replace(/\([^)]*\)/g, ' ').replace(/[#:]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+      const res = (await searchBooks(q)).slice(0, 5);
+      if (!res.length){ msg.textContent = 'Nothing found. Use Edit to enter the details yourself.'; return; }
+      msg.textContent = 'Not found by ISBN. Is it one of these? Tap Use to fill in the missing details.';
+      box.innerHTML = res.map((c, i) => `<div class="small"><b>${esc(c.title)}</b><br>${esc(c.authors)}${c.year ? ' · ' + esc(c.year) : ''}
+        <button data-use="${i}" style="margin-left:6px;padding:2px 10px">Use</button></div>`).join('');
+      box.onclick = e => { const c = res[e.target.dataset.use]; if (!c) return; const n = fillFrom(c); done(n ? 'Filled in ' + n + ' missing field' + (n > 1 ? 's' : '') + '.' : 'Nothing new to add from that one.'); };
+    };
     $('infoEdit').onclick = () => { $('infoDlg').close(); openBookForm({ edit: id }); };
     if (!$('infoDlg').open) $('infoDlg').showModal();
   }
@@ -895,6 +963,7 @@
     const f = { title, authors: $('bfAuthors').value.trim(), year: $('bfYear').value.trim().slice(0,4), genre: $('bfGenre').value.trim() };
     const now = Date.now();
     if (editingId){
+      if (f.genre !== (books[editingId].genre || '')) f.genreUser = true;
       Object.assign(books[editingId], f, { updated: now });
       save(); $('bookDlg').close(); toast('Saved');
       return;
@@ -906,7 +975,7 @@
       if (!id){ $('bfMsg').textContent = 'That ISBN isn\'t valid — fix it or clear the field.'; return; }
       if (books[id] && !books[id].deleted){ $('bookDlg').close(); toast('Already on your shelf'); revealBook(id); return; }
     } else id = 'man:' + now.toString(36) + Math.random().toString(36).slice(2, 6);
-    books[id] = { isbn: id, ...f, cover: /^\d{13}$/.test(id) ? `https://covers.openlibrary.org/b/isbn/${id}-M.jpg` : '',
+    books[id] = { isbn: id, ...f, ...(f.genre ? { genreUser: true } : {}), cover: /^\d{13}$/.test(id) ? `https://covers.openlibrary.org/b/isbn/${id}-M.jpg` : '',
                   status:'to-read', added: now, updated: now };
     save(); $('bookDlg').close(); revealBook(id); toast('Added: ' + title);
   };
@@ -1070,14 +1139,21 @@
   /* ---------- fill in genres for books added before this feature ---------- */
   async function backfillGenres(){
     if (!navigator.onLine) return;
-    const todo = Object.values(books).filter(b => !b.deleted && b.detailsV !== 2 && /^\d{13}$/.test(b.isbn));
-    let n = 0;
+    const RETRY = 3 * 864e5;
+    const todo = Object.values(books).filter(b => !b.deleted && b.detailsV !== 2 && /^\d{13}$/.test(b.isbn) && !(b.detailsTry && Date.now() - b.detailsTry < RETRY));
+    let n = 0, fails = 0;
     for (const b of todo){
       const m = await lookup(b.isbn);
-      if (b.genre === undefined) b.genre = (m && m.genre) || '';
-      if (m) for (const k of ['tags','description','publisher','pages','language','rating','link'])
-        if (!b[k] && m[k]) b[k] = m[k];
-      b.detailsV = 2;                        // local enrichment only: `updated` is not bumped, so it can't override edits made elsewhere
+      if (m){
+        fails = 0;
+        if (b.genre === undefined) b.genre = m.genre || '';
+        for (const k of ['tags','description','publisher','pages','language','rating','link'])
+          if (!b[k] && m[k]) b[k] = m[k];
+        b.detailsV = 2; delete b.detailsTry;       // local enrichment only: `updated` is not bumped, so it can't override edits made elsewhere
+      } else {
+        b.detailsTry = Date.now();                 // not found / offline: try again in a few days, don't mark as done
+        if (++fails >= 4) { n++; break; }          // probably offline or rate-limited: stop hammering the APIs
+      }
       if (++n % 4 === 0){ localStorage.setItem(KEY, JSON.stringify(books)); render(); }
       await new Promise(r => setTimeout(r, 300));
     }
