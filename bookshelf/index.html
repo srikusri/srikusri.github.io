@@ -746,6 +746,27 @@
       };
     };
 
+    function androidGuide(){
+      const k = t => `<span class="kbd">${t}</span>`;
+      const inApp = /FBAN|FBAV|Instagram|Line\/|MicroMessenger|Snapchat|Twitter|GSA\/|; wv\)/i.test(ua);
+      let steps, note = '';
+      if (inApp){
+        return `<b>📲 Open in your browser first</b>
+          <span class="small">Apps like WhatsApp or Instagram can't install web apps.</span>
+          <ol><li>Tap the menu ${k('⋮')} at the top right</li>
+          <li>Choose ${k('Open in Chrome')} (or ${k('Open in browser')})</li>
+          <li>Then follow the install prompt that appears</li></ol>`;
+      }
+      if (/SamsungBrowser/i.test(ua)) steps = [`Tap the menu ${k('☰')} at the bottom right`, `Tap ${k('Add page to')} then ${k('Home screen')}`, `Tap ${k('Add')}`];
+      else if (/firefox/i.test(ua)) steps = [`Tap the menu ${k('⋮')}`, `Tap ${k('Install')} (or ${k('Add to Home screen')})`, `Confirm with ${k('Add')}`];
+      else if (/EdgA/i.test(ua)) steps = [`Tap the menu ${k('⋯')} at the bottom`, `Tap ${k('Add to phone')}`, `Confirm with ${k('Install')}`];
+      else { steps = [`Tap the menu ${k('⋮')} at the top right of Chrome`, `Tap ${k('Add to Home screen')}`, `Choose ${k('Install')} (not "Create shortcut") and confirm`];
+             note = `<p class="small" style="margin:8px 0 0">No ${k('Add to Home screen')} option? Update Chrome, or reload this page once.</p>`; }
+      return `<b>📲 Add Bookshelf to your home screen</b>
+        <span class="small">Use it like an app, full screen and works offline.</span>
+        <ol>${steps.map(x => `<li>${x}</li>`).join('')}</ol>${note}`;
+    }
+
     if (ios){
       show(`<b>📲 Install Bookshelf</b>
         <span class="small">Use it like an app, full screen and works offline.</span>
@@ -763,11 +784,7 @@
           <span class="small">Use it like an app, full screen and works offline.</span>
           <div class="row"><button class="primary" id="installGo">Install app</button></div>`);
       });
-      setTimeout(() => { if (!deferred) show(`<b>📲 Add Bookshelf to your home screen</b>
-        <ol>
-          <li>Tap the browser menu <span class="kbd">⋮</span></li>
-          <li>Tap <span class="kbd">Install app</span> or <span class="kbd">Add to Home screen</span></li>
-        </ol>`); }, 2500);
+      setTimeout(() => { if (!deferred) show(androidGuide()); }, 2500);
     }
     window.addEventListener('appinstalled', () => hide(false));
   })();
