@@ -80,7 +80,8 @@
     <div class="row" style="margin:0"><button id="dataBtn">⇅ Backup</button><button id="syncBtn">⇄ Sync</button></div>
   </div>
   <div class="row" style="margin-top:8px;flex-wrap:nowrap">
-    <input type="search" id="q" placeholder="Search title, author, genre">
+    <input type="search" id="q" placeholder="Search title, author, ISBN, genre">
+    <button id="findScanBtn" aria-label="Scan a barcode to find a book on your shelf" title="Scan to find">📷</button>
     <select id="genreSel" aria-label="Genre" style="max-width:42%;font:inherit;padding:10px 8px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text)"></select>
   </div>
   <div class="chips" id="chips"></div>
@@ -95,10 +96,10 @@
 
 <dialog id="scanDlg">
   <button class="close" id="scanClose">Done</button>
-  <h3 style="margin:0 0 10px">Scan a barcode</h3>
+  <h3 style="margin:0 0 10px" id="scanTitle">Scan a barcode</h3>
   <video id="video" playsinline muted></video>
   <p class="small" id="scanMsg">Point at the ISBN barcode on the back of the book. </p>
-  <label class="small" style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" id="multiScan"> Keep scanning after each book</label>
+  <label class="small" id="multiWrap" style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" id="multiScan"> Keep scanning after each book</label>
   <div class="row"><button id="photoBtn">📷 Snap a photo instead</button><input type="file" id="photoFile" accept="image/*" capture="environment" hidden></div>
 </dialog>
 
@@ -113,7 +114,7 @@
   <div class="sec stack" style="margin-top:14px">
     <b>Find by title or cover photo</b>
     <form id="searchForm" class="stack">
-      <input type="text" id="searchInput" placeholder="Title / author" autocomplete="off">
+      <input type="text" id="searchInput" placeholder="Title, author or ISBN" autocomplete="off">
       <div class="row"><button>Search</button><button type="button" id="ocrBtn">📷 Photo of cover</button></div>
     </form>
     <input type="file" id="ocrFile" accept="image/*" hidden>
@@ -363,11 +364,13 @@
       gs.map(g => `<option value="${esc(g)}">${esc(g)} (${counts[g]})</option>`).join('') +
       (none ? `<option value="__none">Uncategorized (${none})</option>` : '');
     $('genreSel').value = genreFilter;
-    const q = query.toLowerCase();
+    const q = query.toLowerCase().trim();
+    const qd = q.replace(/[-\s]/g, '');
+    const byIsbn = b => qd.length >= 4 && /^[0-9x]+$/.test(qd) && /^\d{13}$/.test(b.isbn) && (b.isbn.includes(qd) || (isbn10Of(b.isbn) || '').toLowerCase().includes(qd));
     const items = live
       .filter(b => filter==='all' || (filter==='friends' ? !!activeLoan(b) : b.status===filter))
       .filter(b => genreFilter === '__all' || (genreFilter === '__none' ? !b.genre : b.genre === genreFilter))
-      .filter(b => !q || (b.title+' '+b.authors+' '+(b.genre||'')+' '+(b.tags||'')+' '+(b.notes||'')+' '+(b.loans||[]).map(l => l.who).join(' ')).toLowerCase().includes(q))
+      .filter(b => !q || byIsbn(b) || (b.title+' '+b.authors+' '+(b.genre||'')+' '+(b.tags||'')+' '+(b.notes||'')+' '+(b.loans||[]).map(l => l.who).join(' ')).toLowerCase().includes(q))
       .sort((a,b) => b.added - a.added);
     $('list').innerHTML = items.length ? items.map(b => `
       <div class="book" data-isbn="${esc(b.isbn)}">
@@ -415,7 +418,7 @@
   };
 
   /* ---------- scanner ---------- */
-  let stream = null, scanning = false, busy = false, lastSeen = {code:'',at:0};
+  let stream = null, scanning = false, busy = false, scanMode = 'add', lastSeen = {code:'',at:0};
   let detector = null, zx = null;
   const work = document.createElement('canvas');
 
@@ -429,6 +432,17 @@
       $('scanMsg').textContent = '⏳ Found ' + code + ' — looking up…';
       video.pause();                       // frozen frame = clear "got it" signal
       navigator.vibrate?.(40);
+      if (scanMode === 'find'){
+        const isbn = normIsbn(code);
+        if (!isbn){ $('scanMsg').textContent = 'Not a valid ISBN — hold steady and try again, or tap Done.'; if (scanning) { try { await video.play(); } catch {} } return; }
+        stopScan();
+        if (books[isbn] && !books[isbn].deleted){ revealBook(isbn); openInfo(isbn); return; }
+        if (confirm('That book isn\'t on your shelf yet (ISBN ' + isbn + '). Add it now?')){
+          const a = await addIsbn(isbn);
+          if (a.status === 'notfound') openBookForm({ isbn }); else if (a.isbn) revealBook(a.isbn);
+        }
+        return;
+      }
       const r = await addIsbn(code, { placeholder: $('multiScan').checked });
       // Single-scan mode: any real outcome (added / already there / not found) closes the scanner.
       // Only an unreadable/invalid code keeps it open so you can try again.
@@ -486,7 +500,10 @@
     } catch { return null; }
   }
 
-  async function startScan(){
+  async function startScan(mode = 'add'){
+    scanMode = mode;
+    $('scanTitle').textContent = mode === 'find' ? 'Scan to find on your shelf' : 'Scan a barcode';
+    $('multiWrap').style.display = mode === 'find' ? 'none' : 'flex';
     $('scanDlg').showModal();
     scanning = true;
     const msg = $('scanMsg'), video = $('video');
@@ -516,7 +533,8 @@
     if ($('scanDlg').open) $('scanDlg').close();
   }
 
-  $('scanBtn').onclick = startScan;
+  $('scanBtn').onclick = () => startScan('add');
+  $('findScanBtn').onclick = () => startScan('find');
   $('scanClose').onclick = stopScan;
   $('scanDlg').addEventListener('cancel', () => stopScan());
 
@@ -595,9 +613,20 @@
 
   async function runSearch(q){
     q = q.trim(); if (!q) return;
-    setMsg('Searching…'); $('results').innerHTML = '';
+    $('results').innerHTML = '';
+    if (/^(\d{9}[\dX]|\d{13})$/i.test(q.replace(/[-\s]/g, ''))){       // looks like an ISBN (dashes/spaces ignored)
+      const isbn = normIsbn(q);
+      if (!isbn){ found = []; setMsg('That ISBN doesn\'t pass the check-digit test — double-check the digits.'); return; }
+      setMsg('Looking up ISBN ' + isbn + '…');
+      const m = await Promise.race([lookup(isbn), new Promise(r => setTimeout(() => r(null), 12000))]);
+      found = m ? [{ isbn, ...m }] : [];
+      setMsg(m ? 'Found by ISBN. Tap Add.' : 'No details found for ISBN ' + isbn + '. Use "Add it manually" below to enter them yourself.');
+      renderResults();
+      return;
+    }
+    setMsg('Searching…');
     found = await searchBooks(q);
-    setMsg(found.length ? 'Tap Add on the right book.' : 'No matches. Try fewer or different words.');
+    setMsg(found.length ? 'Tap Add on the right book.' : 'No matches. Try fewer or different words, or an ISBN.');
     renderResults();
   }
 
@@ -858,7 +887,7 @@
     $('bfTitle').focus();
   }
   $('bfCancel').onclick = () => $('bookDlg').close();
-  $('manualEntryBtn').onclick = () => openBookForm({ title: $('searchInput').value.trim() });
+  $('manualEntryBtn').onclick = () => { const v = $('searchInput').value.trim(), i = normIsbn(v); openBookForm(i ? { isbn: i } : { title: v }); };
   $('bookForm').onsubmit = e => {
     e.preventDefault();
     const title = $('bfTitle').value.trim();
