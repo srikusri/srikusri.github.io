@@ -108,6 +108,7 @@
     <input type="file" id="ocrFile" accept="image/*" hidden>
     <p class="small" id="searchMsg">Photo tip: capture the front cover (or the back with the ISBN number) flat and well lit.</p>
     <div id="results" class="stack"></div>
+    <button type="button" id="manualEntryBtn">✍️ Can't find it? Add it manually</button>
   </div>
 </dialog>
 
@@ -152,6 +153,18 @@
   </div>
 </dialog>
 
+<dialog id="bookDlg">
+  <h3 id="bookDlgTitle" style="margin:0 0 10px">Add a book</h3>
+  <form id="bookForm" class="stack">
+    <input type="text" id="bfTitle" placeholder="Title *" autocomplete="off">
+    <input type="text" id="bfAuthors" placeholder="Author(s)" autocomplete="off">
+    <div class="row" style="flex-wrap:nowrap"><input type="text" id="bfYear" inputmode="numeric" maxlength="4" placeholder="Year" autocomplete="off"><input type="text" id="bfGenre" placeholder="Genre" autocomplete="off"></div>
+    <input type="text" id="bfIsbn" inputmode="numeric" placeholder="ISBN (optional)" autocomplete="off">
+    <p class="small" id="bfMsg"></p>
+    <div class="row"><button class="primary">Save</button><button type="button" id="bfCancel">Cancel</button></div>
+  </form>
+</dialog>
+
 <div class="ptr" id="ptr"><span>↓</span></div>
 <div class="toast" id="toast"></div>
 
@@ -169,7 +182,7 @@
 
   /* ---------- helpers ---------- */
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  function toast(msg){ if ($('scanDlg').open) $('scanMsg').textContent = msg; if ($('manualDlg').open) $('manualMsg').textContent = msg; const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(toast.t); toast.t=setTimeout(()=>t.classList.remove('show'),2400); }
+  function toast(msg){ if ($('scanDlg').open) $('scanMsg').textContent = msg; if ($('manualDlg').open) $('manualMsg').textContent = msg; if ($('bookDlg').open) $('bfMsg').textContent = msg; const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(toast.t); toast.t=setTimeout(()=>t.classList.remove('show'),2400); }
 
   function normIsbn(raw){
     const t = String(raw).replace(/[\s-]/g,'').toUpperCase();
@@ -266,23 +279,23 @@
     return out;
   }
 
-  // Returns { status: 'added' | 'exists' | 'invalid' | 'cancelled', isbn }
-  async function addIsbn(raw){
+  // Returns { status: 'added' | 'exists' | 'invalid' | 'notfound', isbn }
+  // opts.placeholder: when nothing is found, still save the book as "Unknown book" (used while batch scanning)
+  async function addIsbn(raw, opts = {}){
     const isbn = normIsbn(raw);
     if (!isbn) { toast('Not a valid ISBN — check the digits'); return { status:'invalid' }; }
     if (books[isbn] && !books[isbn].deleted) { toast('Already on your shelf'); return { status:'exists', isbn }; }
     toast('Looking up ' + isbn + '…');
     let meta = await Promise.race([lookup(isbn), new Promise(r => setTimeout(() => r(null), 12000))]);
     if (!meta) {
-      const title = prompt(`No details found for ${isbn}. Enter a title (or cancel):`);
-      if (!title) { toast('Skipped — no details found'); return { status:'cancelled', isbn }; }
-      meta = { title, authors:'', year:'', cover:'', genre:'' };
-    }
+      if (!opts.placeholder) { toast('No details found for ' + isbn); return { status:'notfound', isbn }; }
+      meta = { title:'Unknown book (' + isbn + ')', authors:'', year:'', genre:'', cover:`https://covers.openlibrary.org/b/isbn/${isbn}-M.jpg` };
+      toast('No details found — saved as "Unknown book". Tap Edit to fill it in.');
+    } else toast('Added: ' + meta.title);
     const now = Date.now();
     books[isbn] = { isbn, ...meta, status:'to-read', added: now, updated: now };
     save();
     navigator.vibrate?.(60);
-    toast('Added: ' + meta.title);
     return { status:'added', isbn };
   }
 
@@ -327,7 +340,7 @@
           ${/^\d{13}$/.test(b.isbn) ? `<div class="meta">ISBN ${esc(b.isbn)}</div>` : ''}
           <div class="row">
             <button data-act="status" data-id="${b.isbn}">${esc(b.status)} ›</button>
-            <button data-act="genre" data-id="${b.isbn}">Genre</button>
+            <button data-act="edit" data-id="${b.isbn}">Edit</button>
             <button class="danger" data-act="del" data-id="${b.isbn}">Remove</button>
           </div>
         </div>
@@ -343,9 +356,8 @@
     if (e.target.dataset.act === 'status'){
       b.status = STATUSES[(STATUSES.indexOf(b.status)+1) % STATUSES.length];
       b.updated = Date.now(); save();
-    } else if (e.target.dataset.act === 'genre'){
-      const g = prompt('Genre for "' + b.title + '" (blank to clear):', b.genre || '');
-      if (g !== null){ b.genre = g.trim(); b.updated = Date.now(); save(); }
+    } else if (e.target.dataset.act === 'edit'){
+      openBookForm({ edit: b.isbn });
     } else if (e.target.dataset.act === 'del' && confirm('Remove "' + b.title + '"?')){
       books[b.isbn] = { isbn:b.isbn, deleted:true, updated:Date.now(), added:b.added, title:b.title };
       save();
@@ -367,12 +379,13 @@
       $('scanMsg').textContent = '⏳ Found ' + code + ' — looking up…';
       video.pause();                       // frozen frame = clear "got it" signal
       navigator.vibrate?.(40);
-      const r = await addIsbn(code);
-      // Single-scan mode: any real outcome (added / already there / skipped) closes the scanner.
+      const r = await addIsbn(code, { placeholder: $('multiScan').checked });
+      // Single-scan mode: any real outcome (added / already there / not found) closes the scanner.
       // Only an unreadable/invalid code keeps it open so you can try again.
       if (!$('multiScan').checked && r.status !== 'invalid') {
         stopScan();
-        if (r.isbn && r.status !== 'cancelled') revealBook(r.isbn);
+        if (r.status === 'notfound') openBookForm({ isbn: r.isbn });
+        else if (r.isbn) revealBook(r.isbn);
         return;
       }
       if (scanning) { try { await video.play(); } catch {} }
@@ -474,6 +487,7 @@
     e.preventDefault();
     const r = await addIsbn($('isbnInput').value);
     if (r.status === 'added' || r.status === 'exists') { $('isbnInput').value=''; $('manualDlg').close(); revealBook(r.isbn); }
+    else if (r.status === 'notfound') { $('isbnInput').value=''; openBookForm({ isbn: r.isbn }); }
   };
 
   /* ---------- title search & cover OCR ---------- */
@@ -566,7 +580,7 @@
       // 1) An ISBN printed on the cover wins.
       const m = (data.text || '').match(/97[89](?:[\s-]?\d){10}/);
       const isbn = m && m[0].replace(/\D/g, '');
-      if (isbn && valid13(isbn)) { setMsg('Found ISBN ' + isbn); const r = await addIsbn(isbn); if (r.status === 'added' || r.status === 'exists') { $('manualDlg').close(); revealBook(r.isbn); } return; }
+      if (isbn && valid13(isbn)) { setMsg('Found ISBN ' + isbn); const r = await addIsbn(isbn); if (r.status === 'added' || r.status === 'exists') { $('manualDlg').close(); revealBook(r.isbn); } else if (r.status === 'notfound') openBookForm({ isbn: r.isbn }); return; }
       // 2) Otherwise the biggest text lines are probably the title.
       const lines = (data.lines || [])
         .map((l, i) => ({ i, h: l.bbox.y1 - l.bbox.y0, t: l.text.replace(/[^\p{L}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' ').trim(), c: l.confidence }))
@@ -664,6 +678,49 @@
   $('csvFile').onchange = async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     try { await importCSV(await f.text()); } catch { $('dataMsg').textContent = 'Couldn\'t read that file.'; }
+  };
+
+  /* ---------- add / edit a book by hand ---------- */
+  let editingId = null;
+  function openBookForm({ isbn = '', title = '', edit = null } = {}){
+    editingId = edit;
+    const b = edit ? books[edit] : null;
+    $('bookDlgTitle').textContent = edit ? 'Edit book' : 'Add a book';
+    $('bfTitle').value   = b ? b.title : title;
+    $('bfAuthors').value = b ? (b.authors || '') : '';
+    $('bfYear').value    = b ? (b.year || '') : '';
+    $('bfGenre').value   = b ? (b.genre || '') : '';
+    $('bfIsbn').value    = b ? (/^\d{13}$/.test(b.isbn) ? b.isbn : '') : isbn;
+    $('bfIsbn').disabled = !!edit;
+    $('bfIsbn').style.display = edit ? 'none' : '';
+    $('bfMsg').textContent = !edit && isbn ? 'Nothing found for ISBN ' + isbn + ' — fill in what you know.' : '';
+    if ($('manualDlg').open) $('manualDlg').close();
+    $('bookDlg').showModal();
+    $('bfTitle').focus();
+  }
+  $('bfCancel').onclick = () => $('bookDlg').close();
+  $('manualEntryBtn').onclick = () => openBookForm({ title: $('searchInput').value.trim() });
+  $('bookForm').onsubmit = e => {
+    e.preventDefault();
+    const title = $('bfTitle').value.trim();
+    if (!title) { $('bfMsg').textContent = 'Please enter a title.'; $('bfTitle').focus(); return; }
+    const f = { title, authors: $('bfAuthors').value.trim(), year: $('bfYear').value.trim().slice(0,4), genre: $('bfGenre').value.trim() };
+    const now = Date.now();
+    if (editingId){
+      Object.assign(books[editingId], f, { updated: now });
+      save(); $('bookDlg').close(); toast('Saved');
+      return;
+    }
+    let id;
+    const raw = $('bfIsbn').value.trim();
+    if (raw){
+      id = normIsbn(raw);
+      if (!id){ $('bfMsg').textContent = 'That ISBN isn\'t valid — fix it or clear the field.'; return; }
+      if (books[id] && !books[id].deleted){ $('bookDlg').close(); toast('Already on your shelf'); revealBook(id); return; }
+    } else id = 'man:' + now.toString(36) + Math.random().toString(36).slice(2, 6);
+    books[id] = { isbn: id, ...f, cover: /^\d{13}$/.test(id) ? `https://covers.openlibrary.org/b/isbn/${id}-M.jpg` : '',
+                  status:'to-read', added: now, updated: now };
+    save(); $('bookDlg').close(); revealBook(id); toast('Added: ' + title);
   };
 
   /* ---------- merge ---------- */
