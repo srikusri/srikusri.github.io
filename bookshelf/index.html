@@ -61,7 +61,10 @@
     <h1>📚 <span id="count">Bookshelf</span></h1>
     <div class="row" style="margin:0"><button id="dataBtn">⇅ Backup</button><button id="syncBtn">⇄ Sync</button></div>
   </div>
-  <input type="search" id="q" placeholder="Search title or author" style="margin-top:8px">
+  <div class="row" style="margin-top:8px;flex-wrap:nowrap">
+    <input type="search" id="q" placeholder="Search title, author, genre">
+    <select id="genreSel" aria-label="Genre" style="max-width:42%;font:inherit;padding:10px 8px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text)"></select>
+  </div>
   <div class="chips" id="chips"></div>
 </header>
 <main id="list"></main>
@@ -149,7 +152,7 @@
   const KEY = 'bookshelf.v1';
   const $ = id => document.getElementById(id);
   let books = load();           // { isbn13: {isbn,title,authors,year,cover,status,added,updated,deleted} }
-  let filter = 'all', query = '';
+  let filter = 'all', query = '', genreFilter = '__all';
 
   /* ---------- storage ---------- */
   function load(){ try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } }
@@ -171,6 +174,17 @@
   }
 
   /* ---------- metadata lookup ---------- */
+  // Google: "Fiction / Science Fiction / General" -> "Science Fiction"; "Biography & Autobiography / Sports" -> first part
+  function cleanGenre(c){
+    const parts = String(c || '').split('/').map(x => x.trim()).filter(Boolean);
+    if (!parts.length) return '';
+    return (/^(juvenile )?fiction$/i.test(parts[0]) && parts[1] && !/^general$/i.test(parts[1])) ? parts[1] : parts[0];
+  }
+  const subjectGenre = list => {
+    const names = (list || []).map(x => (typeof x === 'string' ? x : x.name) || '').filter(n => n && n.length <= 28 && !/^(accessible|in library|protected|open library|large type|reading level|new york times)/i.test(n));
+    return names[0] || '';
+  };
+
   function isbn10Of(isbn13){
     if (!/^978/.test(isbn13)) return null;
     const core = isbn13.slice(3,12);
@@ -191,7 +205,8 @@
       title: v.title + (v.subtitle ? ': ' + v.subtitle : ''),
       authors: (v.authors||[]).join(', '),
       year: (v.publishedDate||'').slice(0,4),
-      cover: (v.imageLinks?.thumbnail||'').replace('http://','https://')
+      cover: (v.imageLinks?.thumbnail||'').replace('http://','https://'),
+      genre: cleanGenre(v.categories?.[0])
     };
   };
   const fromOpenLibData = async isbn => {
@@ -200,16 +215,18 @@
       title: d.title + (d.subtitle ? ': ' + d.subtitle : ''),
       authors: (d.authors||[]).map(a=>a.name).join(', '),
       year: (d.publish_date||'').match(/\d{4}/)?.[0] || '',
-      cover: d.cover?.medium || ''
+      cover: d.cover?.medium || '',
+      genre: subjectGenre(d.subjects)
     };
   };
   const fromOpenLibSearch = async isbn => {
-    const d = (await getJSON(`https://openlibrary.org/search.json?isbn=${isbn}&limit=1&fields=title,subtitle,author_name,first_publish_year,cover_i`))?.docs?.[0];
+    const d = (await getJSON(`https://openlibrary.org/search.json?isbn=${isbn}&limit=1&fields=title,subtitle,author_name,first_publish_year,cover_i,subject`))?.docs?.[0];
     return d?.title && {
       title: d.title + (d.subtitle ? ': ' + d.subtitle : ''),
       authors: (d.author_name||[]).join(', '),
       year: d.first_publish_year ? String(d.first_publish_year) : '',
-      cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : ''
+      cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : '',
+      genre: subjectGenre(d.subject)
     };
   };
 
@@ -223,12 +240,12 @@
       () => i10 && fromGoogle(i10),
       () => i10 && fromOpenLibData(i10)
     ];
-    const out = { title:'', authors:'', year:'', cover:'' };
+    const out = { title:'', authors:'', year:'', cover:'', genre:'' };
     for (const src of sources){
       let r; try { r = await src(); } catch {}
       if (!r) continue;
       for (const k of Object.keys(out)) if (!out[k] && r[k]) out[k] = r[k];
-      if (out.title && out.authors && out.cover) break;
+      if (out.title && out.authors && out.cover && out.genre) break;
     }
     if (!out.title) return null;
     if (!out.cover) out.cover = `https://covers.openlibrary.org/b/isbn/${isbn}-M.jpg`;
@@ -244,7 +261,7 @@
     if (!meta) {
       const title = prompt(`No details found for ${isbn}. Enter a title (or cancel):`);
       if (!title) return false;
-      meta = { title, authors:'', year:'', cover:'' };
+      meta = { title, authors:'', year:'', cover:'', genre:'' };
     }
     const now = Date.now();
     books[isbn] = { isbn, ...meta, status:'to-read', added: now, updated: now };
@@ -261,10 +278,19 @@
     $('count').textContent = `Bookshelf (${live.length})`;
     $('chips').innerHTML = ['all',...STATUSES].map(s =>
       `<button class="chip ${filter===s?'on':''}" data-f="${s}">${s}</button>`).join('');
+    const counts = {}; let none = 0;
+    live.forEach(b => b.genre ? counts[b.genre] = (counts[b.genre]||0) + 1 : none++);
+    const gs = Object.keys(counts).sort((a, b) => counts[b] - counts[a] || a.localeCompare(b));
+    if (genreFilter !== '__all' && genreFilter !== '__none' && !counts[genreFilter]) genreFilter = '__all';
+    $('genreSel').innerHTML = `<option value="__all">All genres</option>` +
+      gs.map(g => `<option value="${esc(g)}">${esc(g)} (${counts[g]})</option>`).join('') +
+      (none ? `<option value="__none">Uncategorized (${none})</option>` : '');
+    $('genreSel').value = genreFilter;
     const q = query.toLowerCase();
     const items = live
       .filter(b => filter==='all' || b.status===filter)
-      .filter(b => !q || (b.title+' '+b.authors).toLowerCase().includes(q))
+      .filter(b => genreFilter === '__all' || (genreFilter === '__none' ? !b.genre : b.genre === genreFilter))
+      .filter(b => !q || (b.title+' '+b.authors+' '+(b.genre||'')).toLowerCase().includes(q))
       .sort((a,b) => b.added - a.added);
     $('list').innerHTML = items.length ? items.map(b => `
       <div class="book">
@@ -272,9 +298,11 @@
         <div class="info">
           <div class="title">${esc(b.title)}</div>
           <div class="meta">${esc(b.authors)}${b.year ? ' · ' + esc(b.year) : ''}</div>
+          ${b.genre ? `<div class="meta">🏷 ${esc(b.genre)}</div>` : ''}
           ${/^\d{13}$/.test(b.isbn) ? `<div class="meta">ISBN ${esc(b.isbn)}</div>` : ''}
           <div class="row">
             <button data-act="status" data-id="${b.isbn}">${esc(b.status)} ›</button>
+            <button data-act="genre" data-id="${b.isbn}">Genre</button>
             <button class="danger" data-act="del" data-id="${b.isbn}">Remove</button>
           </div>
         </div>
@@ -283,12 +311,16 @@
   }
 
   $('chips').onclick = e => { const f = e.target.dataset.f; if (f){ filter=f; render(); } };
+  $('genreSel').onchange = e => { genreFilter = e.target.value; render(); };
   $('q').oninput = e => { query = e.target.value; render(); };
   $('list').onclick = e => {
     const b = books[e.target.dataset.id]; if (!b) return;
     if (e.target.dataset.act === 'status'){
       b.status = STATUSES[(STATUSES.indexOf(b.status)+1) % STATUSES.length];
       b.updated = Date.now(); save();
+    } else if (e.target.dataset.act === 'genre'){
+      const g = prompt('Genre for "' + b.title + '" (blank to clear):', b.genre || '');
+      if (g !== null){ b.genre = g.trim(); b.updated = Date.now(); save(); }
     } else if (e.target.dataset.act === 'del' && confirm('Remove "' + b.title + '"?')){
       books[b.isbn] = { isbn:b.isbn, deleted:true, updated:Date.now(), added:b.added, title:b.title };
       save();
@@ -422,11 +454,12 @@
         title: (v.title || '') + (v.subtitle ? ': ' + v.subtitle : ''),
         authors: (v.authors || []).join(', '),
         year: (v.publishedDate || '').slice(0,4),
-        cover: (v.imageLinks?.thumbnail || '').replace('http://','https://')
+        cover: (v.imageLinks?.thumbnail || '').replace('http://','https://'),
+        genre: cleanGenre(v.categories?.[0])
       });
     }
     if (out.length < 4){
-      const o = await getJSON(`https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&limit=10&fields=key,title,subtitle,author_name,first_publish_year,cover_i,isbn`);
+      const o = await getJSON(`https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&limit=10&fields=key,title,subtitle,author_name,first_publish_year,cover_i,isbn,subject`);
       for (const d of o?.docs || []){
         const isbn = (d.isbn || []).map(normIsbn).find(Boolean);
         push({
@@ -434,7 +467,8 @@
           title: (d.title || '') + (d.subtitle ? ': ' + d.subtitle : ''),
           authors: (d.author_name || []).join(', '),
           year: d.first_publish_year ? String(d.first_publish_year) : '',
-          cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : ''
+          cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : '',
+          genre: subjectGenre(d.subject)
         });
       }
     }
@@ -523,9 +557,9 @@
 
   $('csvExportBtn').onclick = () => {
     const live = Object.values(books).filter(b => !b.deleted).sort((a, b) => a.added - b.added);
-    const lines = [['isbn','title','authors','year','status','added','cover'].join(',')];
+    const lines = [['isbn','title','authors','year','genre','status','added','cover'].join(',')];
     for (const b of live)
-      lines.push([csvCell(b.isbn), csvCell(b.title, 1), csvCell(b.authors, 1), csvCell(b.year), csvCell(b.status),
+      lines.push([csvCell(b.isbn), csvCell(b.title, 1), csvCell(b.authors, 1), csvCell(b.year), csvCell(b.genre, 1), csvCell(b.status),
                   csvCell(new Date(b.added).toISOString().slice(0,10)), csvCell(b.cover)].join(','));
     const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type:'text/csv;charset=utf-8' });
     const a = document.createElement('a');
@@ -559,13 +593,14 @@
     const col = (...names) => { for (const n of names){ const i = head.indexOf(n); if (i >= 0) return i; } return -1; };
     const ci = { isbn13: col('isbn13'), isbn: col('isbn'), title: col('title'), authors: col('authors','author'),
                  year: col('year','year published','original publication year'),
+                 genre: col('genre','categories','category'),
                  status: col('status','exclusive shelf'), cover: col('cover'), added: col('added','date added') };
     if (ci.isbn13 < 0 && ci.isbn < 0 && ci.title < 0) { msg('No ISBN or Title column found.'); return; }
     let added = 0, skipped = 0, looked = 0;
     for (let r = 1; r < rows.length; r++){
       const row = rows[r], g = i => i >= 0 ? (row[i] || '').trim() : '';
       const isbn = normIsbn(g(ci.isbn13)) || normIsbn(g(ci.isbn));
-      let meta = { title: g(ci.title), authors: g(ci.authors), year: g(ci.year).slice(0,4), cover: g(ci.cover) };
+      let meta = { title: g(ci.title), authors: g(ci.authors), year: g(ci.year).slice(0,4), cover: g(ci.cover), genre: g(ci.genre) };
       const slug = x => x.toLowerCase().replace(/\W+/g, '-').slice(0, 50);
       const id = isbn || (meta.title ? 'imp:' + slug(meta.title) + '-' + slug(meta.authors) : null);
       if (!id || (books[id] && !books[id].deleted)) { skipped++; continue; }
@@ -678,6 +713,20 @@
     e.target.value = '';
   };
 
+  /* ---------- fill in genres for books added before this feature ---------- */
+  async function backfillGenres(){
+    if (!navigator.onLine) return;
+    const todo = Object.values(books).filter(b => !b.deleted && b.genre === undefined && /^\d{13}$/.test(b.isbn));
+    let n = 0;
+    for (const b of todo){
+      const m = await lookup(b.isbn);
+      b.genre = (m && m.genre) || '';
+      if (++n % 4 === 0){ localStorage.setItem(KEY, JSON.stringify(books)); render(); }
+      await new Promise(r => setTimeout(r, 300));
+    }
+    if (n){ localStorage.setItem(KEY, JSON.stringify(books)); render(); }
+  }
+
   /* ---------- pull to refresh ---------- */
   (() => {
     const ptr = $('ptr'), icon = ptr.firstElementChild, TH = 80;
@@ -711,6 +760,7 @@
   })();
 
   render();
+  setTimeout(backfillGenres, 1500);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
 </script>
