@@ -47,6 +47,11 @@
   .sec{border-top:1px solid var(--line);padding-top:12px}
   .small{font-size:13px;color:var(--muted)}
   .close{float:right}
+  .install{display:none;margin:10px 16px 0;padding:12px 14px;border-radius:12px;background:var(--card);border:1px solid var(--accent);position:relative}
+  .install b{display:block;margin-bottom:4px;padding-right:28px}
+  .install ol{margin:6px 0 0;padding-left:20px;font-size:14px}
+  .install .x{position:absolute;top:6px;right:6px;border:none;background:none;font-size:18px;padding:4px 8px;color:var(--muted)}
+  .kbd{display:inline-block;border:1px solid var(--line);border-radius:6px;padding:0 6px;font-size:13px;background:var(--bg)}
   html,body{overscroll-behavior-y:contain}
   .ptr{position:fixed;top:0;left:50%;z-index:30;transform:translate(-50%,-60px);width:40px;height:40px;border-radius:50%;background:var(--card);border:1px solid var(--line);box-shadow:0 2px 10px rgba(0,0,0,.25);display:grid;place-items:center;font-size:18px;pointer-events:none;opacity:0}
   .ptr.spin span{display:inline-block;animation:spin .8s linear infinite}
@@ -67,6 +72,7 @@
   </div>
   <div class="chips" id="chips"></div>
 </header>
+<div class="install" id="install"></div>
 <main id="list"></main>
 
 <div class="fab">
@@ -712,6 +718,58 @@
     } catch { toast('Invalid file'); }
     e.target.value = '';
   };
+
+  /* ---------- "Add to Home Screen" guide (only when opened in a browser) ---------- */
+  (() => {
+    const box = $('install'), DK = 'bookshelf.installDismissed';
+    const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    if (standalone) return;
+    try { const t = +localStorage.getItem(DK); if (t && Date.now() - t < 14 * 864e5) return; } catch {}
+    const ua = navigator.userAgent;
+    const ios = /iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+    const mobile = ios || /android/i.test(ua);
+    let deferred = null;
+
+    const hide = (remember) => {
+      box.style.display = 'none';
+      if (remember) try { localStorage.setItem(DK, String(Date.now())); } catch {}
+    };
+    const show = html => {
+      box.innerHTML = '<button class="x" aria-label="Dismiss">✕</button>' + html;
+      box.style.display = 'block';
+      box.querySelector('.x').onclick = () => hide(true);
+      const go = box.querySelector('#installGo');
+      if (go) go.onclick = async () => {
+        deferred.prompt();
+        const r = await deferred.userChoice.catch(() => ({}));
+        deferred = null; hide(r.outcome !== 'accepted' ? true : false);
+      };
+    };
+
+    if (ios){
+      show(`<b>📲 Install Bookshelf</b>
+        <span class="small">Use it like an app, full screen and works offline.</span>
+        <ol>
+          <li>Tap the <span class="kbd">Share ⬆︎</span> button in Safari's toolbar</li>
+          <li>Scroll and tap <span class="kbd">Add to Home Screen</span></li>
+          <li>Tap <span class="kbd">Add</span></li>
+        </ol>
+        ${/crios|fxios|edgios/i.test(ua) ? '<p class="small" style="margin:8px 0 0">Don\'t see it? Open this page in Safari.</p>' : ''}`);
+    } else if (mobile){
+      window.addEventListener('beforeinstallprompt', e => {
+        e.preventDefault(); deferred = e;
+        show(`<b>📲 Install Bookshelf</b>
+          <span class="small">Use it like an app, full screen and works offline.</span>
+          <div class="row"><button class="primary" id="installGo">Install app</button></div>`);
+      });
+      setTimeout(() => { if (!deferred) show(`<b>📲 Add Bookshelf to your home screen</b>
+        <ol>
+          <li>Tap the browser menu <span class="kbd">⋮</span></li>
+          <li>Tap <span class="kbd">Install app</span> or <span class="kbd">Add to Home screen</span></li>
+        </ol>`); }, 2500);
+    }
+    window.addEventListener('appinstalled', () => hide(false));
+  })();
 
   /* ---------- fill in genres for books added before this feature ---------- */
   async function backfillGenres(){
