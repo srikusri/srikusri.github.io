@@ -71,7 +71,8 @@
   <button class="close" id="scanClose">Done</button>
   <h3 style="margin:0 0 10px">Scan a barcode</h3>
   <video id="video" playsinline muted></video>
-  <p class="small" id="scanMsg">Point at the ISBN barcode on the back of the book. Stays open so you can scan several.</p>
+  <p class="small" id="scanMsg">Point at the ISBN barcode on the back of the book. </p>
+  <label class="small" style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" id="multiScan"> Keep scanning after each book</label>
   <div class="row"><button id="photoBtn">📷 Snap a photo instead</button><input type="file" id="photoFile" accept="image/*" capture="environment" hidden></div>
 </dialog>
 
@@ -151,7 +152,7 @@
 
   /* ---------- helpers ---------- */
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  function toast(msg){ const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(toast.t); toast.t=setTimeout(()=>t.classList.remove('show'),2400); }
+  function toast(msg){ if ($('scanDlg').open) $('scanMsg').textContent = msg; const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(toast.t); toast.t=setTimeout(()=>t.classList.remove('show'),2400); }
 
   function normIsbn(raw){
     const s = String(raw).replace(/[^0-9Xx]/g,'').toUpperCase();
@@ -297,7 +298,14 @@
   async function onCode(code){
     if (code === lastSeen.code && Date.now() - lastSeen.at < 4000) return;
     lastSeen = { code, at: Date.now() };
-    await addIsbn(code);
+    const video = $('video');
+    $('scanMsg').textContent = '⏳ Found ' + code + ' — looking up…';
+    video.pause();                       // frozen frame = clear "got it" signal
+    navigator.vibrate?.(40);
+    const ok = await addIsbn(code);
+    if (ok && !$('multiScan').checked) { stopScan(); return; }
+    if (scanning) { try { await video.play(); } catch {} }
+    if (ok) $('scanMsg').textContent += ' — scan the next one, or tap Done.';
   }
 
   function loadZXing(){
@@ -355,7 +363,7 @@
     }
     try { await initDecoder(); }
     catch (err) { msg.textContent = err.message + '. Use "Snap a photo" or "＋ ISBN" instead.'; return; }
-    msg.textContent = 'Scanning… fill the frame with the barcode, hold steady, good light. Stays open for multiple books.';
+    msg.textContent = 'Scanning… fill the frame with the barcode, hold steady, good light.';
     while (scanning){
       const code = await decode(video);
       if (code) await onCode(code);
